@@ -33,17 +33,9 @@ jobs:
 
       - uses: actions/checkout@v4
 
-      - name: Loading build cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            build_x86_64
-            src_packages
-          key: v2-gcc-x86_64-${{ hashFiles('toolchain/**', 'packages/**', 'cmake/**', 'CMakeLists.txt') }}-${{ github.run_id }}
-          restore-keys: |
-            v2-gcc-x86_64-${{ hashFiles('toolchain/**', 'packages/**', 'cmake/**', 'CMakeLists.txt') }}-
-            v2-gcc-x86_64-
-
+      # No build cache: a restored tree held already-patched sources and
+      # stamps from failed runs (runs 48504707904, 48519228132). Every
+      # release is built from scratch.
       - name: Configuring and downloading sources
         run: |
           cmake -DTARGET_ARCH=x86_64-w64-mingw32 -DSINGLE_SOURCE_LOCATION=$PWD/src_packages -DRUSTUP_LOCATION=$PWD/install_rustup -DENABLE_CCACHE=ON --fresh -G Ninja -B $BUILD -S $PWD
@@ -129,15 +121,6 @@ jobs:
       - name: Cleaning build directory
         if: always()
         run: rm -rf $BUILD/mpv*
-
-      - name: Saving build cache
-        uses: actions/cache/save@v4
-        if: always()
-        with:
-          path: |
-            build_x86_64
-            src_packages
-          key: v2-gcc-x86_64-${{ hashFiles('toolchain/**', 'packages/**', 'cmake/**', 'CMakeLists.txt') }}-${{ github.run_id }}
 
   verify:
     name: Play test files on Windows
