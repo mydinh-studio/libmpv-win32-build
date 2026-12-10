@@ -158,6 +158,12 @@ jobs:
           & $ff -hide_banner -loglevel error -y -f lavfi -i sine=frequency=440:sample_rate=48000 -t 3 -c:a pcm_s16le media/pcm.w64
           Get-ChildItem media
 
+      # This runner has a Vulkan driver, so playing alone cannot catch a DLL
+      # that imports vulkan-1.dll (run 48523926775 did).
+      - name: Checking libmpv-2.dll imports only system DLLs
+        shell: pwsh
+        run: python -I scripts/save4k/check_pe_imports.py dev/libmpv-2.dll
+
       - name: Playing them with libmpv-2.dll
         shell: pwsh
         run: python -I scripts/save4k/verify_libmpv.py dev/libmpv-2.dll media

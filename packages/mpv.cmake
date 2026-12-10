@@ -12,7 +12,6 @@ ExternalProject_Add(mpv
         uchardet
         openal-soft
         mujs
-        vulkan
         shaderc
         libplacebo
         spirv-cross
@@ -49,7 +48,8 @@ ExternalProject_Add(mpv
         -Dlcms2=enabled
         -Dopenal=enabled
         -Dspirv-cross=enabled
-        -Dvulkan=enabled
+        # Save4k: no Vulkan, see libplacebo.cmake (vulkan-1.dll import).
+        -Dvulkan=disabled
         -Dvapoursynth=enabled
         -Dsubrandr=disabled
         -Dsixel=enabled
