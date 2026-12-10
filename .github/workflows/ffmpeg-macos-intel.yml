@@ -68,7 +68,23 @@ jobs:
           grep -q "force_cpusubtype_ALL//g" ffbuild/script/build-libvorbis.sh
 
       - name: Build
+        # Homebrew lives in /usr/local on Intel runners, which clang and ld
+        # search by default (on arm64 it is /opt/homebrew). In run
+        # 48536469142 fontconfig linked Homebrew's libintl, so FFmpeg's
+        # configure rejected fontconfig, and libwebp linked Homebrew's
+        # libpng/libgif built for macOS 14. Hide Homebrew's headers and
+        # libraries while building; its tools keep working (they load
+        # their libraries from /usr/local/opt and /usr/local/Cellar).
         run: |
+          sudo mv /usr/local/include /usr/local/include.save4k-hidden
+          sudo mv /usr/local/lib /usr/local/lib.save4k-hidden
+          trap 'sudo mv /usr/local/include.save4k-hidden /usr/local/include; sudo mv /usr/local/lib.save4k-hidden /usr/local/lib' EXIT
+          # Fail fast if a tool needed a hidden library.
+          meson -v
+          cmake --version
+          autoreconf --version
+          glibtoolize --version
+          perl -v > /dev/null
           mkdir work
           cd work
           ../ffbuild/build.sh -SKIP_TEST=YES -SKIP_BUNDLE=YES \
@@ -82,7 +98,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ffmpeg-macos-x86_64-logs
-          path: work/log
+          path: |
+            work/log
+            work/source/ffmpeg/*/ffbuild/config.log
           if-no-files-found: ignore
 
       - name: Fetch the macOS 10.15 SDK stubs
