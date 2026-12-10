@@ -43,6 +43,11 @@ jobs:
           printf '%s' "$FFMPEG_VERSION" > ffbuild/version/ffmpeg
           sed -i '' 's#EXTRA_VERSION="https://www.martin-riedl.de"#EXTRA_VERSION="save4k"#' ffbuild/script/build-ffmpeg.sh
           grep -q 'EXTRA_VERSION="save4k"' ffbuild/script/build-ffmpeg.sh
+          # The pinned script names one SourceForge mirror, which no longer
+          # resolves (run 48513886695); let SourceForge pick a live one.
+          sed -i '' 's#https://netcologne.dl.sourceforge.net/project/#https://downloads.sourceforge.net/project/#' ffbuild/script/build-lame.sh
+          grep -q 'https://downloads.sourceforge.net/project/lame/' ffbuild/script/build-lame.sh
+          if grep -rq 'netcologne' ffbuild/script; then exit 1; fi
 
       - name: Build
         run: |
