@@ -1,0 +1,205 @@
+name: libmpv (Windows x86_64, LGPL, full decoders)
+defaults:
+  run:
+    shell: bash
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Publish a GitHub release with this tag after the Windows check passes (empty = build and check only)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build libmpv
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    container:
+      image: docker://ghcr.io/shinchiro/archlinux:latest
+    env:
+      BIT: x86_64
+      BUILD: build_x86_64
+    steps:
+      - name: Setup git config
+        run: |
+          git config --global user.name "github-actions"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config --global --add safe.directory '*'
+
+      - uses: actions/checkout@v4
+
+      - name: Loading build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: build_x86_64
+          key: v1-gcc-x86_64-${{ hashFiles('toolchain/**', 'packages/**', 'cmake/**', 'CMakeLists.txt') }}-${{ github.run_id }}
+          restore-keys: |
+            v1-gcc-x86_64-${{ hashFiles('toolchain/**', 'packages/**', 'cmake/**', 'CMakeLists.txt') }}-
+            v1-gcc-x86_64-
+
+      - name: Configuring and downloading sources
+        run: |
+          cmake -DTARGET_ARCH=x86_64-w64-mingw32 -DSINGLE_SOURCE_LOCATION=$PWD/src_packages -DRUSTUP_LOCATION=$PWD/install_rustup -DENABLE_CCACHE=ON --fresh -G Ninja -B $BUILD -S $PWD
+          ninja -C $BUILD download || true
+
+      - name: Building the gcc toolchain
+        run: |
+          if [[ ! -f "$BUILD/install/bin/cross-gcc" ]]; then ninja -C $BUILD gcc && rm -rf $BUILD/toolchain; fi
+
+      - name: Building mpv and libmpv
+        run: ninja -C $BUILD mpv
+
+      - name: Checking the license and the decoders
+        # FFmpeg's configure already refuses a GPL library without --enable-gpl.
+        # This checks the result: LGPL v3 FFmpeg with the decoders and
+        # demuxers the trimmed media-kit build lacked.
+        run: |
+          set -euo pipefail
+          lib=$BUILD/install/mingw/lib
+          grep -a -q "LGPL version 3 or later" $lib/libavcodec.a
+          if grep -a -q "GPL version 2 or later" $lib/libavcodec.a; then echo "::error::FFmpeg is a GPL build"; exit 1; fi
+          nm=$BUILD/install/bin/x86_64-w64-mingw32-nm
+          [ -x "$nm" ] || nm=nm
+          $nm -g $lib/libavcodec.a > avcodec.syms 2>/dev/null || true
+          $nm -g $lib/libavformat.a > avformat.syms 2>/dev/null || true
+          missing=0
+          for s in prores dnxhd truehd mlp amrnb amrwb cinepak rv10 rv20 rv30 rv40 cook ra_144 ra_288 vc1 wmv3 hevc h264 vp9 av1 mpeg2video msmpeg4v3 dvvideo alac; do
+            grep -q " ff_${s}_decoder$" avcodec.syms || { echo "::error::missing decoder $s"; missing=1; }
+          done
+          for s in mxf dv caf w64 amr rm mov matroska avi asf mpegts flv; do
+            grep -q " ff_${s}_demuxer$" avformat.syms || { echo "::error::missing demuxer $s"; missing=1; }
+          done
+          echo "decoders: $(grep -c '_decoder$' avcodec.syms), demuxers: $(grep -c '_demuxer$' avformat.syms)"
+          exit $missing
+
+      - name: Packaging
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          rm -rf $BUILD/mpv-debug*
+          ninja -C $BUILD mpv-packaging
+          mv $BUILD/mpv-dev-*.7z release/
+          rm -f $BUILD/mpv*.7z
+          hash=$(git -C src_packages/ffmpeg rev-parse --short=10 HEAD)
+          7z a -m0=lzma2 -mx=9 -ms=on release/ffmpeg-x86_64-git-$hash.7z ./$BUILD/install/mingw/bin/ffmpeg.exe
+          {
+            echo "Built by https://github.com/${GITHUB_REPOSITORY} at $(git rev-parse HEAD), run ${GITHUB_RUN_ID}"
+            echo "Container: ghcr.io/shinchiro/archlinux:latest"
+            echo
+            echo "Exact source of every bundled library (LGPL: these are the corresponding sources):"
+            for d in src_packages/*/; do
+              if [ -d "$d/.git" ]; then
+                printf '%-24s %s %s\n' "$(basename $d)" "$(git -C $d rev-parse HEAD)" "$(git -C $d remote get-url origin 2>/dev/null || echo -)"
+              fi
+            done
+          } > release/SOURCES.txt
+          cd release
+          sha256sum *.7z > SHA256SUMS
+          md5sum *.7z > MD5SUMS
+          cat SHA256SUMS MD5SUMS
+
+      - name: Collecting logs
+        if: always()
+        run: |
+          mkdir -p logs
+          cp -fr $(find $BUILD -type f -iname "*-*.log" -or -wholename "*/ffbuild/config.log") logs || true
+          7z a -m0=lzma2 -mx=9 -ms=on logs.7z logs
+
+      - name: Uploading logs
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs
+          path: logs.7z
+          retention-days: 7
+
+      - name: Uploading the build
+        uses: actions/upload-artifact@v4
+        with:
+          name: libmpv-x86_64
+          path: release/
+
+      - name: Cleaning build directory
+        if: always()
+        run: rm -rf $BUILD/mpv*
+
+      - name: Saving build cache
+        uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: build_x86_64
+          key: v1-gcc-x86_64-${{ hashFiles('toolchain/**', 'packages/**', 'cmake/**', 'CMakeLists.txt') }}-${{ github.run_id }}
+
+  verify:
+    name: Play test files on Windows
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: libmpv-x86_64
+          path: release
+
+      - name: Extracting
+        shell: pwsh
+        run: |
+          7z x (Get-Item release/mpv-dev-*.7z).FullName -odev -y | Out-Null
+          7z x (Get-Item release/ffmpeg-*.7z).FullName -off -y | Out-Null
+          Get-ChildItem dev, ff
+
+      - name: Making test files with the built ffmpeg
+        shell: pwsh
+        run: |
+          $ff = (Get-ChildItem ff -Recurse -Filter ffmpeg.exe).FullName
+          New-Item -ItemType Directory media | Out-Null
+          $v = @('-f','lavfi','-i','testsrc2=size=640x360:rate=25','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','3')
+          & $ff -hide_banner -loglevel error -y @v -c:v prores_ks -profile:v 2 -c:a pcm_s16le media/prores.mov
+          & $ff -hide_banner -loglevel error -y @v -c:v dnxhd -profile:v dnxhr_sq -pix_fmt yuv422p -c:a pcm_s16le media/dnxhd.mov
+          & $ff -hide_banner -loglevel error -y @v -c:v mpeg4 -c:a truehd -strict -2 media/truehd.mkv
+          & $ff -hide_banner -loglevel error -y @v -c:v mpeg2video -c:a pcm_s16le media/mxf.mxf
+          & $ff -hide_banner -loglevel error -y @v -s 352x288 -c:v rv20 -ar 8000 -ac 1 -c:a real_144 media/real.rm
+          & $ff -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=320x240:rate=25 -t 3 -c:v cinepak media/cinepak.avi
+          & $ff -hide_banner -loglevel error -y -f lavfi -i sine=frequency=440:sample_rate=48000 -t 3 -c:a alac media/alac.caf
+          & $ff -hide_banner -loglevel error -y -f lavfi -i sine=frequency=440:sample_rate=48000 -t 3 -c:a pcm_s16le media/pcm.w64
+          Get-ChildItem media
+
+      - name: Playing them with libmpv-2.dll
+        shell: pwsh
+        run: python -I scripts/save4k/verify_libmpv.py dev/libmpv-2.dll media
+
+  release:
+    name: Publish release
+    needs: [build, verify]
+    if: ${{ inputs.release_tag != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: libmpv-x86_64
+          path: release
+
+      - name: Publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          {
+            echo "libmpv for Windows x86_64: mpv v0.42.0, FFmpeg n9.1, LGPL v3 (no GPL parts), every FFmpeg decoder and demuxer."
+            echo "Played on windows-latest by run ${GITHUB_RUN_ID}: ProRes, DNxHD, TrueHD, MXF, RealMedia, Cinepak, ALAC/CAF, W64."
+            echo
+            echo '```'
+            cat release/SHA256SUMS release/MD5SUMS
+            echo '```'
+          } > notes.md
+          gh release create "$TAG" release/* --title "$TAG" --notes-file notes.md --target "$GITHUB_SHA"

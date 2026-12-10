@@ -4,15 +4,11 @@ ExternalProject_Add(mpv
         ffmpeg
         fribidi
         lcms2
-        libarchive
         libass
-        libdvdnav
-        libdvdread
         libiconv
         libjpeg
         libpng
         luajit
-        rubberband
         uchardet
         openal-soft
         mujs
@@ -22,10 +18,10 @@ ExternalProject_Add(mpv
         spirv-cross
         vapoursynth
         libsdl2
-        subrandr
         libsixel
         curl
     GIT_REPOSITORY https://github.com/mpv-player/mpv.git
+    GIT_TAG b0841e8c4d156b8403dc1876c4cbd9011eb583f3 # v0.42.0
     SOURCE_DIR ${SOURCE_LOCATION}
     GIT_CLONE_FLAGS "--filter=tree:0"
     UPDATE_COMMAND ""
@@ -40,22 +36,23 @@ ExternalProject_Add(mpv
         -Doptimization=3
         -Db_lto=true
         ${mpv_lto_mode}
+        -Dgpl=false
         -Dlibmpv=true
         -Dpdf-build=enabled
         -Dlua=enabled
         -Djavascript=enabled
         -Dsdl2-gamepad=enabled
-        -Dlibarchive=enabled
+        -Dlibarchive=disabled
         -Dlibbluray=enabled
-        -Ddvdnav=enabled
+        -Ddvdnav=disabled
         -Duchardet=enabled
-        -Drubberband=enabled
+        -Drubberband=disabled
         -Dlcms2=enabled
         -Dopenal=enabled
         -Dspirv-cross=enabled
         -Dvulkan=enabled
         -Dvapoursynth=enabled
-        -Dsubrandr=enabled
+        -Dsubrandr=disabled
         -Dsixel=enabled
         ${mpv_gl}
         -Dlibcurl=enabled
