@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Build tools the script expects
-        run: brew install meson
+        run: brew install meson automake autoconf libtool
 
       - name: Fetch the build script
         run: |
