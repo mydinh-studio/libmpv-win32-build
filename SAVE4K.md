@@ -40,3 +40,25 @@ The DLL is unsigned here; the Save4k Windows release pipeline signs it.
 
 This repository and the revisions in each release's `SOURCES.txt` are the
 complete corresponding source of the published binaries.
+
+## macOS (`darwin/`)
+
+`darwin/` is [media-kit/libmpv-darwin-build](https://github.com/media-kit/libmpv-darwin-build)
+at v0.6.0 (MIT for its default and full flavors), the build behind
+media_kit_libs_macos_video 1.1.4. Same mpv 0.36.0, FFmpeg 6.0 and dav1d 1.2.1;
+Save4k ships its "video-full" flavor. Changes:
+
+- dav1d is built with its assembly on (`-Denable_asm=true`): NEON on Apple
+  silicon, SSE/AVX2 on Intel. Upstream turned it off, so AV1 was decoded by
+  plain C code on every Mac.
+- FFmpeg keeps its x86 assembly and run-time CPU detection (upstream passed
+  `--disable-x86asm --disable-runtime-cpudetect`), so VP9, HEVC and H.264
+  software decoding on Intel Macs use SSE/AVX2.
+- Build fixes for current Xcode: `-Wno-error=int-conversion` and two other
+  clang 15+ default errors in the macOS cross files, and libpng 1.6.40's
+  `<fp.h>` include removed inside freetype's subproject.
+- Tools pinned as upstream recorded them: meson 1.2.1, cmake 3.27.4.
+
+`.github/workflows/darwin.yml` builds the universal xcframeworks, plays the
+same test formats and measures 4K AV1/VP9 CPU time against media-kit's
+published v0.6.0 on both Apple silicon and Intel runners before a release.

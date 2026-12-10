@@ -1,0 +1,171 @@
+name: libmpv (macOS universal, video-full with SIMD)
+defaults:
+  run:
+    shell: bash
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Publish a GitHub release with this tag after the Intel and Apple-silicon checks pass (empty = build and check only)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  VERSION: v0.6.0-save4k.1
+  ASSET: libmpv-xcframeworks_v0.6.0-save4k.1_macos-universal-video-full.tar.gz
+
+jobs:
+  build:
+    name: Build libmpv xcframeworks
+    runs-on: macos-14
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+          cache: false
+
+      - name: Tools (the versions media-kit built v0.6.0 with)
+        run: |
+          pip install meson==1.2.1 cmake==3.27.4.1
+          brew install nasm ninja || true
+          if [ ! -e /Applications/Xcode.app ]; then
+            sudo ln -s "$(xcode-select -p | sed 's|/Contents/Developer$||')" /Applications/Xcode.app
+          fi
+          xcodebuild -version; meson --version; cmake --version | head -1; nasm -v
+
+      - name: Building
+        working-directory: darwin
+        run: make build/output/$ASSET
+
+      - name: Recording
+        working-directory: darwin
+        run: |
+          cd build/output
+          shasum -a 256 $ASSET | tee SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: darwin-libmpv
+          path: darwin/build/output/
+
+      - name: Collecting logs
+        if: failure()
+        run: tar -czf darwin-logs.tar.gz $(find darwin/build -name '*.log' -o -name 'meson-log.txt') || true
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: darwin-logs
+          path: darwin-logs.tar.gz
+
+  samples:
+    name: Make test files
+    runs-on: macos-14
+    timeout-minutes: 40
+    steps:
+      - name: Encoding
+        run: |
+          brew install ffmpeg
+          mkdir media && cd media
+          V="-f lavfi -i testsrc2=size=640x360:rate=25 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 3"
+          F="ffmpeg -hide_banner -loglevel error -y"
+          $F $V -c:v prores_ks -profile:v 2 -c:a pcm_s16le prores.mov
+          $F $V -c:v dnxhd -profile:v dnxhr_sq -pix_fmt yuv422p -c:a pcm_s16le dnxhd.mov
+          $F $V -c:v mpeg4 -c:a truehd -strict -2 truehd.mkv
+          $F $V -c:v mpeg2video -c:a pcm_s16le mxf.mxf
+          $F $V -s 352x288 -c:v rv20 -ar 8000 -ac 1 -c:a real_144 real.rm
+          $F -f lavfi -i testsrc2=size=320x240:rate=25 -t 3 -c:v cinepak cinepak.avi
+          $F -f lavfi -i sine=frequency=440:sample_rate=48000 -t 3 -c:a alac alac.caf
+          $F -f lavfi -i sine=frequency=440:sample_rate=48000 -t 3 -c:a pcm_s16le pcm.w64
+          N="testsrc2=size=3840x2160:rate=60,noise=alls=20:allf=t+u"
+          $F -f lavfi -i "$N" -t 4 -c:v libsvtav1 -preset 10 -crf 38 av1_4k.mkv
+          $F -f lavfi -i "$N" -t 4 -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 30M -row-mt 1 vp9_4k.webm
+          ls -la
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: samples
+          path: media/
+
+  verify:
+    name: Play and measure on ${{ matrix.runner }}
+    needs: [build, samples]
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-14, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: darwin-libmpv
+          path: new
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: samples
+          path: media
+
+      - name: The published media-kit build, for comparison
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download v0.6.0 -R media-kit/libmpv-darwin-build -p 'libmpv-xcframeworks_v0.6.0_macos-universal-video-full.tar.gz' -D old
+
+      - name: Extracting
+        run: |
+          for v in new old; do
+            mkdir -p $v/x $v/fw
+            tar -xzf $v/*.tar.gz -C $v/x
+            for x in $v/x/*/*.xcframework; do
+              n=$(basename $x .xcframework)
+              cp -R $x/macos-arm64_x86_64/$n.framework $v/fw/
+              codesign -f -s - $v/fw/$n.framework
+            done
+          done
+          uname -m; sysctl -n machdep.cpu.brand_string
+
+      - name: Checking
+        run: /usr/bin/python3 -I scripts/save4k/verify_libmpv_macos.py "$PWD/new/fw" "$PWD/old/fw" "$PWD/media"
+
+  release:
+    name: Publish release
+    needs: [build, verify]
+    if: ${{ inputs.release_tag != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: darwin-libmpv
+          path: release
+
+      - name: Publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          {
+            echo "libmpv xcframeworks for macOS (universal): media-kit's v0.6.0 \"video-full\" (mpv 0.36.0, FFmpeg 6.0, dav1d 1.2.1, LGPL v3) with the SIMD code turned back on."
+            echo "dav1d asm on (NEON / AVX2), FFmpeg x86 asm and run-time CPU detection on. Checked by run ${GITHUB_RUN_ID} on Apple silicon and Intel: every test format plays, AV1 needs clearly less CPU."
+            echo
+            echo '```'
+            cat release/SHA256SUMS
+            echo '```'
+          } > notes.md
+          gh release create "$TAG" release/* --title "$TAG" --notes-file notes.md --target "$GITHUB_SHA"
