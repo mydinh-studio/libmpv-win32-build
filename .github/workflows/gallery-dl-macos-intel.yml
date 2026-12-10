@@ -47,8 +47,12 @@ jobs:
 
       - name: Fetch gallery-dl
         run: |
-          git clone https://github.com/mikf/gallery-dl.git gdl
-          git -C gdl checkout "$GALLERY_DL_COMMIT"
+          # The commit lives on Codeberg (upstream); the GitHub mirror has no
+          # branch containing it.
+          git init gdl
+          git -C gdl fetch --depth 1 https://codeberg.org/mikf/gallery-dl.git "$GALLERY_DL_COMMIT"
+          git -C gdl checkout FETCH_HEAD
+          test "$(git -C gdl rev-parse HEAD)" = "$GALLERY_DL_COMMIT"
 
       - name: Build (one file, as shipped; one folder, to inspect)
         run: |
