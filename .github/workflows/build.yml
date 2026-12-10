@@ -36,11 +36,13 @@ jobs:
       - name: Loading build cache
         uses: actions/cache/restore@v4
         with:
-          path: build_x86_64
-          key: v1-gcc-x86_64-${{ hashFiles('toolchain/**', 'packages/**', 'cmake/**', 'CMakeLists.txt') }}-${{ github.run_id }}
+          path: |
+            build_x86_64
+            src_packages
+          key: v2-gcc-x86_64-${{ hashFiles('toolchain/**', 'packages/**', 'cmake/**', 'CMakeLists.txt') }}-${{ github.run_id }}
           restore-keys: |
-            v1-gcc-x86_64-${{ hashFiles('toolchain/**', 'packages/**', 'cmake/**', 'CMakeLists.txt') }}-
-            v1-gcc-x86_64-
+            v2-gcc-x86_64-${{ hashFiles('toolchain/**', 'packages/**', 'cmake/**', 'CMakeLists.txt') }}-
+            v2-gcc-x86_64-
 
       - name: Configuring and downloading sources
         run: |
@@ -132,8 +134,10 @@ jobs:
         uses: actions/cache/save@v4
         if: always()
         with:
-          path: build_x86_64
-          key: v1-gcc-x86_64-${{ hashFiles('toolchain/**', 'packages/**', 'cmake/**', 'CMakeLists.txt') }}-${{ github.run_id }}
+          path: |
+            build_x86_64
+            src_packages
+          key: v2-gcc-x86_64-${{ hashFiles('toolchain/**', 'packages/**', 'cmake/**', 'CMakeLists.txt') }}-${{ github.run_id }}
 
   verify:
     name: Play test files on Windows
