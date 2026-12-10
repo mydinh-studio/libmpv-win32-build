@@ -1,0 +1,115 @@
+name: FFmpeg (macOS x86_64, macOS 10.15+)
+
+# Static ffmpeg + ffprobe for Save4k on Intel Macs below macOS 12. The
+# martin-riedl Intel build the app pins is built for macOS 12.0 and imports
+# symbols macOS 10.15/11 do not have (CVBufferCopyAttachments, libc++
+# stream symbols), so FFmpeg cannot start there. Same build script
+# (gitlab.com/martinr92/ffmpeg), with the deployment target set to 10.15
+# and the libraries the app never uses left out.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Publish the verified zips as this release (empty = build and verify only)
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  MACOSX_DEPLOYMENT_TARGET: '10.15'
+  FFMPEG_VERSION: '8.1.4'
+  BUILD_SCRIPT_COMMIT: d48901229b246c53ac510b31995bba19014a0e77
+  SDK_URL: https://github.com/phracker/MacOSX-SDKs/releases/download/10.15/MacOSX10.15.sdk.tar.xz
+  SDK_SHA256: 2408d07df7f324d3beea818585a6d990ba99587c218a3969f924dfcc4de93b62
+
+jobs:
+  build:
+    name: Build and verify
+    runs-on: macos-15-intel
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build tools the script expects
+        run: brew install meson
+
+      - name: Fetch the build script
+        run: |
+          git clone https://gitlab.com/martinr92/ffmpeg.git ffbuild
+          git -C ffbuild checkout "$BUILD_SCRIPT_COMMIT"
+          printf '%s' "$FFMPEG_VERSION" > ffbuild/version/ffmpeg
+          sed -i '' 's#EXTRA_VERSION="https://www.martin-riedl.de"#EXTRA_VERSION="save4k"#' ffbuild/script/build-ffmpeg.sh
+          grep -q 'EXTRA_VERSION="save4k"' ffbuild/script/build-ffmpeg.sh
+
+      - name: Build
+        run: |
+          mkdir work
+          cd work
+          ../ffbuild/build.sh -SKIP_TEST=YES -SKIP_BUNDLE=YES \
+            -SKIP_LIBBLURAY=YES -SKIP_SNAPPY=YES -SKIP_SRT=YES -SKIP_LIBVMAF=YES \
+            -SKIP_ZVBI=YES -SKIP_OPEN_H264=YES -SKIP_OPEN_JPEG=YES -SKIP_RAV1E=YES \
+            -SKIP_SVT_AV1=YES -SKIP_VVENC=YES -SKIP_LIBKLVANC=YES -SKIP_LIBTHEORA=YES \
+            -SKIP_DECKLINK=YES
+
+      - name: Upload the build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-macos-x86_64-logs
+          path: work/log
+          if-no-files-found: ignore
+
+      - name: Fetch the macOS 10.15 SDK stubs
+        run: |
+          curl -sSL -o sdk.tar.xz "$SDK_URL"
+          echo "$SDK_SHA256  sdk.tar.xz" | shasum -a 256 -c -
+          mkdir sdk
+          tar -xf sdk.tar.xz -C sdk --include='*.tbd'
+
+      - name: Verify
+        run: python3 scripts/save4k/verify_ffmpeg_macos.py work/out/bin sdk/MacOSX10.15.sdk 10.15
+
+      - name: Package
+        run: |
+          mkdir dist
+          for b in ffmpeg ffprobe; do
+            (cd work/out/bin && zip -9 -X "$GITHUB_WORKSPACE/dist/$b.zip" "$b")
+          done
+          cd dist
+          shasum -a 256 ffmpeg.zip ffprobe.zip | tee SHA256SUMS
+          ../work/out/bin/ffmpeg -hide_banner -version > ffmpeg-version.txt
+          git -C ../ffbuild rev-parse HEAD > build-script-commit.txt
+          # Corresponding source (GPL): every archive the script downloaded,
+          # plus the script itself as used.
+          cd "$GITHUB_WORKSPACE"
+          find work/source -maxdepth 2 -type f \( -name '*.tar*' -o -name '*.tgz' -o -name '*.zip' \) > source-list.txt
+          cat source-list.txt
+          tar -cf dist/sources.tar --exclude ffbuild/.git ffbuild $(cat source-list.txt)
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-macos-x86_64
+          path: dist
+
+      - name: Release
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          {
+            echo "Static ffmpeg + ffprobe $FFMPEG_VERSION for Intel Macs, macOS 10.15 and later (x86_64)."
+            echo
+            echo "Built by .github/workflows/ffmpeg-macos-intel.yml with gitlab.com/martinr92/ffmpeg at $BUILD_SCRIPT_COMMIT (GPL). sources.tar holds every source archive the build used and the script."
+            echo "Checked by scripts/save4k/verify_ffmpeg_macos.py: minimum macOS 10.15, only system libraries, every strong import present in the macOS 10.15 SDK, the encoders and filters Save4k uses work on generated media."
+            echo
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } > notes.md
+          gh release create "$TAG" dist/ffmpeg.zip dist/ffprobe.zip dist/SHA256SUMS dist/ffmpeg-version.txt dist/sources.tar \
+            --title "$TAG" --notes-file notes.md --target "$GITHUB_SHA"

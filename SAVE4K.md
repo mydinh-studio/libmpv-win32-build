@@ -68,3 +68,17 @@ Save4k ships its "video-full" flavor. Changes:
 `.github/workflows/darwin.yml` builds the universal xcframeworks, plays the
 same test formats and measures 4K AV1/VP9 CPU time against media-kit's
 published v0.6.0 on both Apple silicon and Intel runners before a release.
+
+## FFmpeg for Intel Macs below macOS 12 (`ffmpeg-macos-intel.yml`)
+
+Save4k downloads FFmpeg/FFprobe from martin-riedl.de. Its Intel build is made
+for macOS 12.0 and strongly imports `CVBufferCopyAttachments`,
+`VTRegisterSupplementalVideoDecoderIfAvailable` and libc++ stream symbols that
+macOS 10.15/11 lack, so it cannot start there (checked against the 10.15 and
+11.1 SDK stubs). This workflow runs the same build script
+(gitlab.com/martinr92/ffmpeg) on an Intel runner with
+`MACOSX_DEPLOYMENT_TARGET=10.15`, leaves out the libraries Save4k never uses,
+and checks the result with `scripts/save4k/verify_ffmpeg_macos.py`: minimum
+macOS 10.15, system libraries only, every strong import present in the 10.15
+SDK, and each encoder/filter the app uses working on generated media. The
+release carries `sources.tar` (every source archive the build used).
