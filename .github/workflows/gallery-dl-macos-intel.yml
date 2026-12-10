@@ -1,0 +1,116 @@
+name: gallery-dl (macOS x86_64, macOS 10.15+)
+
+# gdl-org/builds publishes gallery-dl_macos for Apple silicon only, so an
+# Intel Mac without Python 3.10+ cannot download images in Save4k. This builds
+# the same gallery-dl commit the app pins for Apple silicon, the way upstream
+# builds it (scripts/pyinstaller.py: one file), on an Intel runner with
+# python.org's Python (built for macOS 10.13+).
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Publish the verified binary as this release (empty = build and verify only)
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  # gdl-org/builds 2026.08.10 = codeberg mikf/gallery-dl b644b925d5.
+  GALLERY_DL_COMMIT: b644b925d5c3985177283357ec7cebdaf61eb1cc
+  PYTHON_VERSION: 3.13.17
+  SDK_URL: https://github.com/phracker/MacOSX-SDKs/releases/download/10.15/MacOSX10.15.sdk.tar.xz
+  SDK_SHA256: 2408d07df7f324d3beea818585a6d990ba99587c218a3969f924dfcc4de93b62
+
+jobs:
+  build:
+    name: Build and verify
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install python.org Python
+        run: |
+          curl -sSfL -o python.pkg "https://www.python.org/ftp/python/$PYTHON_VERSION/python-$PYTHON_VERSION-macos11.pkg"
+          shasum -a 256 python.pkg
+          pkgutil --check-signature python.pkg
+          sudo installer -pkg python.pkg -target /
+          PY=/Library/Frameworks/Python.framework/Versions/3.13/bin/python3.13
+          "$PY" --version
+          "$PY" -m venv venv
+          venv/bin/python -m pip install --upgrade pip
+          venv/bin/python -m pip install requests 'requests[socks]' 'yt-dlp[default]' pyyaml pyinstaller
+          venv/bin/python -m pip freeze | tee pip-freeze.txt
+
+      - name: Fetch gallery-dl
+        run: |
+          git clone https://github.com/mikf/gallery-dl.git gdl
+          git -C gdl checkout "$GALLERY_DL_COMMIT"
+
+      - name: Build (one file, as shipped; one folder, to inspect)
+        run: |
+          cd gdl
+          ../venv/bin/python scripts/pyinstaller.py --label macos_x86_64
+          ../venv/bin/python -m PyInstaller --onedir --console --name gallery-dl-inspect \
+            --exclude-module pkg_resources --additional-hooks-dir scripts \
+            --distpath dist-inspect --workpath build-inspect --specpath build-inspect \
+            gallery_dl/__main__.py
+          ls -la dist dist-inspect
+
+      - name: Fetch the macOS 10.15 SDK stubs
+        run: |
+          curl -sSL -o sdk.tar.xz "$SDK_URL"
+          echo "$SDK_SHA256  sdk.tar.xz" | shasum -a 256 -c -
+          mkdir sdk
+          tar -xf sdk.tar.xz -C sdk --include='*.tbd'
+
+      - name: Verify every bundled file starts on macOS 10.15
+        run: |
+          python3 scripts/save4k/verify_macho_min_os.py sdk/MacOSX10.15.sdk 10.15 \
+            gdl/dist/gallery-dl_macos_x86_64 gdl/dist-inspect/gallery-dl-inspect
+
+      - name: Verify it runs
+        run: |
+          B=gdl/dist/gallery-dl_macos_x86_64
+          "$B" --version
+          "$B" --list-modules | head -5
+          mkdir -p probe
+          # TLS + download through the bundled requests/certifi.
+          "$B" --directory probe --filename logo.png "https://www.python.org/static/img/python-logo.png"
+          test -s probe/logo.png
+          file probe/logo.png | grep -q 'PNG image'
+
+      - name: Package
+        run: |
+          mkdir out
+          cp gdl/dist/gallery-dl_macos_x86_64 out/
+          cp pip-freeze.txt out/
+          cd out
+          shasum -a 256 gallery-dl_macos_x86_64 | tee SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gallery-dl-macos-x86_64
+          path: out
+
+      - name: Release
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          {
+            echo "gallery-dl ($GALLERY_DL_COMMIT, the commit of gdl-org/builds 2026.08.10) for Intel Macs, macOS 10.15 and later (x86_64, one file)."
+            echo
+            echo "Built by .github/workflows/gallery-dl-macos-intel.yml with python.org Python $PYTHON_VERSION and PyInstaller (versions in pip-freeze.txt)."
+            echo "Checked by scripts/save4k/verify_macho_min_os.py (every bundled Mach-O starts on macOS 10.15) and a TLS download."
+            echo
+            echo '```'
+            cat out/SHA256SUMS
+            echo '```'
+          } > notes.md
+          gh release create "$TAG" out/gallery-dl_macos_x86_64 out/SHA256SUMS out/pip-freeze.txt \
+            --title "$TAG" --notes-file notes.md --target "$GITHUB_SHA"
