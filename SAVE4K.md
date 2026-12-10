@@ -36,6 +36,12 @@ The release asset `mpv-dev-x86_64-*.7z` has the layout media_kit expects
 MD5 in `third_party/media_kit_libs_windows_video/windows/CMakeLists.txt`.
 The DLL is unsigned here; the Save4k Windows release pipeline signs it.
 
+mpv is built without libcurl (`-Dlibcurl=disabled`): mpv 0.42 only uses it
+for an optional extra network stream, FFmpeg already reads http/https with
+OpenSSL, and the curl chain (ngtcp2, nghttp2/3, libssh, c-ares) tracks
+upstream main branches and broke the build (ngtcp2 main requires an OpenSSL
+QUIC API).
+
 ## LGPL source offer
 
 This repository and the revisions in each release's `SOURCES.txt` are the

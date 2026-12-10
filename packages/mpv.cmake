@@ -19,7 +19,6 @@ ExternalProject_Add(mpv
         vapoursynth
         libsdl2
         libsixel
-        curl
     GIT_REPOSITORY https://github.com/mpv-player/mpv.git
     GIT_TAG b0841e8c4d156b8403dc1876c4cbd9011eb583f3 # v0.42.0
     SOURCE_DIR ${SOURCE_LOCATION}
@@ -55,7 +54,7 @@ ExternalProject_Add(mpv
         -Dsubrandr=disabled
         -Dsixel=enabled
         ${mpv_gl}
-        -Dlibcurl=enabled
+        -Dlibcurl=disabled
         -Dc_args='-Wno-error=int-conversion'
     BUILD_COMMAND ${EXEC} LTO_JOB=1 PDB=1 ninja -C <BINARY_DIR>
     INSTALL_COMMAND ""
