@@ -1,0 +1,107 @@
+name: deep-filter (macOS x86_64, macOS 10.15+)
+
+# Save4k's "Max" noise removal runs DeepFilterNet's deep-filter 0.5.6. The
+# upstream x86_64-apple-darwin binary was built on macos-13 and is marked for
+# macOS 13.0, so Intel Macs on 10.15-12 cannot run it. Same tag, same cargo
+# command as upstream's publish.yml, with the deployment target set to 10.15.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Publish the verified binary as this release (empty = build and verify only)
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  MACOSX_DEPLOYMENT_TARGET: '10.15'
+  DF_VERSION: 0.5.6
+  DF_COMMIT: 978576aa8400552a4ce9730838c635aa30db5e61
+  # Cargo.lock is from 2023; a 2024 toolchain builds it as it was.
+  RUST_TOOLCHAIN: 1.79.0
+  FEATURES: bin,tract,use-jemalloc,wav-utils,transforms,default-model
+  SDK_URL: https://github.com/phracker/MacOSX-SDKs/releases/download/10.15/MacOSX10.15.sdk.tar.xz
+  SDK_SHA256: 2408d07df7f324d3beea818585a6d990ba99587c218a3969f924dfcc4de93b62
+
+jobs:
+  build:
+    name: Build and verify
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch DeepFilterNet
+        run: |
+          git clone https://github.com/Rikorose/DeepFilterNet.git df
+          git -C df checkout "$DF_COMMIT"
+          git -C df lfs pull || true
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+          rustc --version
+
+      - name: Build
+        run: |
+          cd df
+          cargo build --locked --verbose --profile=release \
+            --features "$FEATURES" -p deep_filter --bin deep-filter
+          cp target/release/deep-filter "$GITHUB_WORKSPACE/deep-filter-$DF_VERSION-x86_64-apple-darwin"
+
+      - name: Fetch the macOS 10.15 SDK stubs
+        run: |
+          curl -sSL -o sdk.tar.xz "$SDK_URL"
+          echo "$SDK_SHA256  sdk.tar.xz" | shasum -a 256 -c -
+          mkdir sdk
+          tar -xf sdk.tar.xz -C sdk --include='*.tbd'
+
+      - name: Verify it starts on macOS 10.15
+        run: python3 scripts/save4k/verify_macho_min_os.py sdk/MacOSX10.15.sdk 10.15 "deep-filter-$DF_VERSION-x86_64-apple-darwin"
+
+      - name: Verify it filters like upstream's binary
+        run: |
+          B="$PWD/deep-filter-$DF_VERSION-x86_64-apple-darwin"
+          curl -sSfL -o upstream "https://github.com/Rikorose/DeepFilterNet/releases/download/v$DF_VERSION/deep-filter-$DF_VERSION-x86_64-apple-darwin"
+          chmod +x upstream
+          python3 scripts/save4k/compare_wav.py make noisy.wav
+          mkdir ours theirs
+          "$B" --version || true
+          "$B" -o ours noisy.wav
+          ./upstream -o theirs noisy.wav
+          ls -la ours theirs
+          python3 scripts/save4k/compare_wav.py compare theirs/noisy.wav ours/noisy.wav
+
+      - name: Package
+        run: |
+          mkdir out
+          mv "deep-filter-$DF_VERSION-x86_64-apple-darwin" out/
+          cd out
+          shasum -a 256 * | tee SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deep-filter-macos-x86_64
+          path: out
+
+      - name: Release
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          {
+            echo "DeepFilterNet deep-filter $DF_VERSION for Intel Macs, macOS 10.15 and later (x86_64)."
+            echo
+            echo "Built by .github/workflows/deep-filter-macos-intel.yml from Rikorose/DeepFilterNet v$DF_VERSION ($DF_COMMIT, MIT/Apache-2.0) with Rust $RUST_TOOLCHAIN and upstream's cargo command."
+            echo "Checked: every strong import present in the macOS 10.15 SDK; filters a test file like upstream's binary."
+            echo
+            echo '```'
+            cat out/SHA256SUMS
+            echo '```'
+          } > notes.md
+          gh release create "$TAG" out/* --title "$TAG" --notes-file notes.md --target "$GITHUB_SHA"
