@@ -178,6 +178,9 @@ jobs:
           $handled = ($red -eq 3) -and ($redOut -match 'Caught signal SIGSEGV') -and ($redOut -match 'FlutterPlatformNodeDelegate::ChildAtIndex')
           if (($red -ne -1073741819) -and -not $handled) { throw "the unpatched test should crash in ChildAtIndex, got $red" }
           @{ with_fix = $green; without_fix = ('0x{0:x8}' -f $red) } | ConvertTo-Json | Set-Content "$env:GITHUB_WORKSPACE\out\unit-test.json"
+          # The deliberate crash left LASTEXITCODE at 3, which the runner's
+          # pwsh wrapper turns into a failed step (run 48759550137).
+          $global:LASTEXITCODE = 0
 
       - name: Compare with the official DLL
         shell: pwsh
