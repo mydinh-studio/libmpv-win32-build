@@ -1,0 +1,217 @@
+name: Flutter Windows engine (3.44.8 + accessibility crash fix)
+
+# Save4k 2.0.3 crashed on Windows in flutter_windows.dll at RVA 0x3e735,
+# FlutterPlatformNodeDelegate::ChildAtIndex+0x3f (flutter/flutter#195399):
+# an accessibility client (UI Automation) asks for a child that a newer
+# semantics tree no longer has; GetUnignoredChildAtIndex returns null and
+# the embedder reads ->id() from it. Upstream fixed it on master
+# (flutter/flutter#197435, 68922506a1, 2026-12-03); no stable has it yet.
+#
+# This builds flutter_windows.dll from Flutter 3.44.8's engine (0cd610717)
+# with exactly that change, the way Flutter's CI builds host_release
+# (ci/builders/windows_host_engine.json: --runtime-mode release --no-lto),
+# and proves it: same exports and imports as the official DLL, and a
+# semantics-churn app walked by UI Automation crashes at 0x3e735 with the
+# official DLL and does not with the patched one.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Publish the verified DLL as this release (empty = build and verify only)
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  ENGINE_COMMIT: 0cd610717bde95fd88343c64f81c11ba4e5c0010
+  FLUTTER_TAG: '3.44.8'
+  FIX_COMMIT: 68922506a1baad5b85c1cbb24dd68b2dd3701249
+  OFFICIAL_ZIP: https://storage.googleapis.com/flutter_infra_release/flutter/0cd610717bde95fd88343c64f81c11ba4e5c0010/windows-x64-release/windows-x64-flutter.zip
+  OFFICIAL_DLL_SHA256: 890b23404e770d3a01a978e6ee8dbeef9006c85c39a9f5d75e3f91e5bcf3bb80
+  DEPOT_TOOLS_WIN_TOOLCHAIN: '0'
+
+jobs:
+  build:
+    name: Build, compare and prove
+    runs-on: windows-2022
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tools
+
+      - name: Prepare the machine
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+          Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1 -Force
+          # A crash must end the process, not wait on a "stopped working" dialog.
+          New-Item -Path 'HKCU:\Software\Microsoft\Windows\Windows Error Reporting' -Force | Out-Null
+          Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\Windows Error Reporting' -Name DontShowUI -Value 1
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          "GYP_MSVS_OVERRIDE_PATH=$vs" | Out-File -Append $env:GITHUB_ENV
+          "WINDOWSSDKDIR=${env:ProgramFiles(x86)}\Windows Kits\10" | Out-File -Append $env:GITHUB_ENV
+          Write-Output "Visual Studio: $vs"
+          Get-PSDrive C, D -ErrorAction SilentlyContinue | Format-Table Name, Used, Free
+          Test-Path "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\dbghelp.dll"
+
+      - name: depot_tools
+        shell: pwsh
+        run: |
+          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git C:\depot_tools
+          "C:\depot_tools" | Out-File -Append $env:GITHUB_PATH
+
+      - name: Engine source at ${{ env.ENGINE_COMMIT }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force C:\f | Out-Null
+          Set-Location C:\f
+          git init -q
+          git fetch -q --depth 1 https://github.com/flutter/flutter.git $env:ENGINE_COMMIT
+          git checkout -q FETCH_HEAD
+          if ((git rev-parse HEAD) -ne $env:ENGINE_COMMIT) { throw 'wrong commit' }
+          @'
+          solutions = [
+            {
+              "custom_deps": {},
+              "deps_file": "DEPS",
+              "managed": False,
+              "name": ".",
+              "safesync_url": "",
+              "url": "https://github.com/flutter/flutter.git",
+              "custom_vars": {
+                "download_jdk": False,
+                "download_esbuild": False,
+                "setup_githooks": False,
+              },
+            },
+          ]
+          '@ | Set-Content -Encoding ascii C:\f\.gclient
+
+      - name: gclient sync
+        shell: cmd
+        working-directory: C:\f
+        run: |
+          call gclient --version || exit /b 1
+          call gclient sync --no-history -D --nohooks || exit /b 1
+          call gclient runhooks || exit /b 1
+
+      - name: Apply the upstream fix (flutter/flutter#197435)
+        shell: pwsh
+        working-directory: C:\f
+        run: |
+          $path = 'engine/src/flutter/shell/platform/common/flutter_platform_node_delegate.cc'
+          $text = [IO.File]::ReadAllText($path)
+          $old = "  AccessibilityNodeId child = ax_node_->GetUnignoredChildAtIndex(index)->id();`n  return bridge_ptr->GetNativeAccessibleFromId(child);"
+          $new = "  const ui::AXNode* child = ax_node_->GetUnignoredChildAtIndex(index);`n  if (!child) {`n    // An accessibility client can still hold an index from an older tree.`n    return nullptr;`n  }`n  return bridge_ptr->GetNativeAccessibleFromId(child->id());"
+          $count = ([regex]::Matches($text, [regex]::Escape($old))).Count
+          if ($count -ne 1) { throw "expected the unpatched ChildAtIndex once, found $count" }
+          [IO.File]::WriteAllText($path, $text.Replace($old, $new))
+          git diff --stat
+          git diff
+
+      - name: Build flutter_windows.dll (host_release, no LTO)
+        shell: cmd
+        working-directory: C:\f\engine\src
+        run: |
+          python3 flutter\tools\gn --target-dir ci/host_release --runtime-mode release --no-lto --no-goma --no-rbe || exit /b 1
+          C:\f\third_party\ninja\ninja.exe -C out\ci\host_release flutter/shell/platform/windows:flutter_windows || exit /b 1
+          dir out\ci\host_release\flutter_windows.dll*
+
+      - name: Compare with the official DLL
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out, official | Out-Null
+          Invoke-WebRequest -Uri $env:OFFICIAL_ZIP -OutFile official.zip
+          Expand-Archive official.zip -DestinationPath official
+          $sha = (Get-FileHash official\flutter_windows.dll -Algorithm SHA256).Hash.ToLower()
+          if ($sha -ne $env:OFFICIAL_DLL_SHA256) { throw "official DLL sha $sha" }
+          Copy-Item C:\f\engine\src\out\ci\host_release\flutter_windows.dll, C:\f\engine\src\out\ci\host_release\flutter_windows.dll.pdb out\
+          $vs = $env:GYP_MSVS_OVERRIDE_PATH
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          function Exports($dll) { & $dumpbin.FullName /nologo /exports $dll | Select-String '^\s+\d+\s+[0-9A-F]+\s+[0-9A-F]{8}\s+(\S+)' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object }
+          function Imports($dll) { & $dumpbin.FullName /nologo /dependents $dll | Select-String '^\s+(\S+\.dll)\s*$' | ForEach-Object { $_.Matches[0].Groups[1].Value.ToLower() } | Sort-Object }
+          $e1 = Exports official\flutter_windows.dll; $e2 = Exports out\flutter_windows.dll
+          $i1 = Imports official\flutter_windows.dll; $i2 = Imports out\flutter_windows.dll
+          Write-Output "exports official=$($e1.Count) patched=$($e2.Count); imports official=$($i1 -join ',')"
+          if ($e1.Count -lt 50 -or (Compare-Object $e1 $e2)) { Compare-Object $e1 $e2 | Out-Host; throw 'exports differ' }
+          if (Compare-Object $i1 $i2) { Compare-Object $i1 $i2 | Out-Host; throw 'imports differ' }
+          & $dumpbin.FullName /nologo /headers out\flutter_windows.dll | Select-String 'machine|subsystem|DLL characteristics' | Out-Host
+
+      - name: Flutter ${{ env.FLUTTER_TAG }} and the churn app
+        shell: pwsh
+        run: |
+          git clone -q --depth 1 --branch $env:FLUTTER_TAG https://github.com/flutter/flutter.git C:\sdk
+          $env:PATH = "C:\sdk\bin;$env:PATH"
+          flutter config --no-analytics | Out-Null
+          flutter --version
+          Set-Location C:\
+          flutter create --platforms windows --project-name uia_churn C:\churn
+          Copy-Item "$env:GITHUB_WORKSPACE\tools\scripts\save4k\uia\repro_main.dart" C:\churn\lib\main.dart -Force
+          Set-Location C:\churn
+          flutter build windows --release
+          $rel = 'C:\churn\build\windows\x64\runner\Release'
+          $sha = (Get-FileHash "$rel\flutter_windows.dll" -Algorithm SHA256).Hash.ToLower()
+          if ($sha -ne $env:OFFICIAL_DLL_SHA256) { throw "app ships $sha, not the official DLL" }
+          Copy-Item $rel C:\churn-official -Recurse
+          Copy-Item $rel C:\churn-patched -Recurse
+          Copy-Item "$env:GITHUB_WORKSPACE\out\flutter_windows.dll" C:\churn-patched\flutter_windows.dll -Force
+
+      - name: Prove it under UI Automation
+        shell: pwsh
+        run: |
+          $proof = "$env:GITHUB_WORKSPACE\out\proof"
+          $script = "$env:GITHUB_WORKSPACE\tools\scripts\save4k\uia\run_churn_proof.ps1"
+          & $script -Exe C:\churn-official\uia_churn.exe -Label official -Attempts 3 -Minutes 3 -OutDir $proof
+          & $script -Exe C:\churn-patched\uia_churn.exe -Label patched -Attempts 3 -Minutes 3 -OutDir $proof
+          $official = Get-Content "$proof\official.json" | ConvertFrom-Json
+          $patched = Get-Content "$proof\patched.json" | ConvertFrom-Json
+          Write-Output "official crashes=$($official.crashes)/3, patched crashes=$($patched.crashes)/3"
+          if ($patched.crashes -ne 0) { throw 'the patched DLL still crashes' }
+          if ($official.crashes -eq 0) { Write-Output '::warning::the official DLL did not crash here; the churn app did not reproduce #195399 on this runner' }
+          foreach ($a in $official.attempts) { if ($a.crashed -and $a.fault.offset -notmatch '3e735') { Write-Output "::warning::official crash at $($a.fault.module) $($a.fault.offset), not 0x3e735" } }
+
+      - name: Checksums
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path out\flutter_windows.dll) {
+            Get-FileHash out\flutter_windows.dll, out\flutter_windows.dll.pdb -Algorithm SHA256 |
+              ForEach-Object { '{0}  {1}' -f $_.Hash.ToLower(), (Split-Path $_.Path -Leaf) } | Set-Content out\SHA256SUMS
+            Get-Content out\SHA256SUMS
+            (Get-Item out\flutter_windows.dll).Length
+          }
+          Push-Location C:\f; git diff > "$env:GITHUB_WORKSPACE\out\engine.patch"; Pop-Location
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: flutter-windows-3.44.8-save4k
+          path: out
+          if-no-files-found: ignore
+
+      - name: Release
+        if: inputs.release_tag != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          Compress-Archive -Path out\flutter_windows.dll.pdb -DestinationPath out\flutter_windows.dll.pdb.zip
+          $official = Get-Content out\proof\official.json | ConvertFrom-Json
+          $patched = Get-Content out\proof\patched.json | ConvertFrom-Json
+          $notes = @"
+          flutter_windows.dll from Flutter $env:FLUTTER_TAG's engine ($env:ENGINE_COMMIT) with one change: the upstream fix for flutter/flutter#195399 (flutter/flutter#197435, $env:FIX_COMMIT), a null check in FlutterPlatformNodeDelegate::ChildAtIndex. Built like Flutter CI's host_release (--runtime-mode release --no-lto) by .github/workflows/flutter-windows-engine.yml; engine.patch is the whole source change.
+
+          Verified: same exports and imports as the official DLL. Under UI Automation, a semantics-churn app crashed $($official.crashes)/3 times with the official DLL and $($patched.crashes)/3 with this one.
+
+          ``````
+          $(Get-Content out\SHA256SUMS -Raw)
+          ``````
+          "@
+          $notes | Set-Content notes.md
+          gh release create $env:TAG out\flutter_windows.dll out\flutter_windows.dll.pdb.zip out\SHA256SUMS out\engine.patch out\proof\official.json out\proof\patched.json --title $env:TAG --notes-file notes.md --target $env:GITHUB_SHA
