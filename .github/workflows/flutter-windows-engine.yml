@@ -120,9 +120,11 @@ jobs:
         shell: cmd
         working-directory: C:\f\engine\src
         run: |
-          python3 flutter\tools\gn --target-dir ci/host_release --runtime-mode release --no-lto --no-goma --no-rbe || exit /b 1
+          rem python3 is depot_tools' python3.bat: without call, cmd never returns from it.
+          call python3 flutter\tools\gn --target-dir ci/host_release --runtime-mode release --no-lto --no-goma --no-rbe || exit /b 1
           C:\f\third_party\ninja\ninja.exe -C out\ci\host_release flutter/shell/platform/windows:flutter_windows || exit /b 1
           dir out\ci\host_release\flutter_windows.dll*
+          if not exist out\ci\host_release\flutter_windows.dll exit /b 1
 
       - name: Compare with the official DLL
         shell: pwsh
