@@ -106,8 +106,10 @@ jobs:
         run: |
           $path = 'engine/src/flutter/shell/platform/common/flutter_platform_node_delegate.cc'
           $text = [IO.File]::ReadAllText($path)
-          $old = "  AccessibilityNodeId child = ax_node_->GetUnignoredChildAtIndex(index)->id();`n  return bridge_ptr->GetNativeAccessibleFromId(child);"
-          $new = "  const ui::AXNode* child = ax_node_->GetUnignoredChildAtIndex(index);`n  if (!child) {`n    // An accessibility client can still hold an index from an older tree.`n    return nullptr;`n  }`n  return bridge_ptr->GetNativeAccessibleFromId(child->id());"
+          # Git may check the file out with CRLF on Windows; keep its line ends.
+          $nl = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
+          $old = "  AccessibilityNodeId child = ax_node_->GetUnignoredChildAtIndex(index)->id();$nl  return bridge_ptr->GetNativeAccessibleFromId(child);"
+          $new = "  const ui::AXNode* child = ax_node_->GetUnignoredChildAtIndex(index);$nl  if (!child) {$nl    // An accessibility client can still hold an index from an older tree.$nl    return nullptr;$nl  }$nl  return bridge_ptr->GetNativeAccessibleFromId(child->id());"
           $count = ([regex]::Matches($text, [regex]::Escape($old))).Count
           if ($count -ne 1) { throw "expected the unpatched ChildAtIndex once, found $count" }
           [IO.File]::WriteAllText($path, $text.Replace($old, $new))
@@ -179,6 +181,7 @@ jobs:
         if: always()
         shell: pwsh
         run: |
+          New-Item -ItemType Directory -Force out | Out-Null
           if (Test-Path out\flutter_windows.dll) {
             Get-FileHash out\flutter_windows.dll, out\flutter_windows.dll.pdb -Algorithm SHA256 |
               ForEach-Object { '{0}  {1}' -f $_.Hash.ToLower(), (Split-Path $_.Path -Leaf) } | Set-Content out\SHA256SUMS
