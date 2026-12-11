@@ -89,7 +89,10 @@ jobs:
           set -euo pipefail
           meson -v; ninja --version; cmake --version | head -1; nasm -v; gperf --version | head -1
           export PREFIX="$GITHUB_WORKSPACE/prefix"
-          export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:$PREFIX/share/pkgconfig"
+          # Only our prefix: Homebrew pkg-config also lists macOS system
+          # libraries from its own directory (pcre2 with -I/usr/local/include).
+          export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig:$PREFIX/share/pkgconfig"
+          export PKG_CONFIG_PATH="$PKG_CONFIG_LIBDIR"
           export CMAKE_PREFIX_PATH="$PREFIX"
           export LDFLAGS="-Wl,-headerpad_max_install_names"
           cd src
@@ -119,7 +122,7 @@ jobs:
           meson_build fontconfig-2.15.0 --wrap-mode=nofallback -Ddoc=disabled \
             -Dtests=disabled -Dtools=disabled -Dcache-build=disabled -Dnls=disabled
           # glib takes pcre2, libffi and a stub libintl from its own wraps.
-          meson_build glib-2.84.4 -Dtests=false -Dintrospection=disabled -Dnls=disabled \
+          meson_build glib-2.84.4 --force-fallback-for=libpcre2-8,libffi -Dtests=false -Dintrospection=disabled -Dnls=disabled \
             -Ddocumentation=false -Dman-pages=disabled -Dsysprof=disabled \
             -Dlibelf=disabled -Dxattr=false -Ddtrace=disabled -Dsystemtap=disabled
           meson_build fribidi-1.0.16 --wrap-mode=nofallback -Ddocs=false -Dbin=false -Dtests=false
@@ -152,7 +155,10 @@ jobs:
           trap 'sudo mv /usr/local/include.save4k-hidden /usr/local/include; sudo mv /usr/local/lib.save4k-hidden /usr/local/lib' EXIT
           set -euo pipefail
           export PREFIX="$GITHUB_WORKSPACE/prefix"
-          export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:$PREFIX/share/pkgconfig"
+          # Only our prefix: Homebrew pkg-config also lists macOS system
+          # libraries from its own directory (pcre2 with -I/usr/local/include).
+          export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig:$PREFIX/share/pkgconfig"
+          export PKG_CONFIG_PATH="$PKG_CONFIG_LIBDIR"
           git -c core.autocrlf=false clone --depth 1 --branch "$UPSTREAM_TAG" "$UPSTREAM_URL" upstream
           test "$(git -C upstream rev-parse HEAD)" = "$UPSTREAM_COMMIT"
           cd upstream/server
