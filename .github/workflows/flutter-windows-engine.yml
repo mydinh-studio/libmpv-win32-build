@@ -166,12 +166,17 @@ jobs:
           & $ninja -C out\save4k_tests flutter/shell/platform/windows:flutter_windows_unittests
           if ($LASTEXITCODE -ne 0) { throw 'unpatched unit test build failed' }
           # gtest catches SEH by default and only reports a failure; let it crash.
-          & $exe $filter --gtest_catch_exceptions=0
+          $redOut = & $exe $filter --gtest_catch_exceptions=0 2>&1 | Out-String
           $red = $LASTEXITCODE
           [IO.File]::WriteAllText($path, $text)
+          Write-Output $redOut
           Write-Output ("without the fix: exit {0} (0x{1:x8})" -f $red, $red)
-          # 0xC0000005, access violation, as in the field.
-          if ($red -ne -1073741819) { throw "the unpatched test should crash with 0xC0000005, got $red" }
+          # The access violation of the field crash. The engine's test main
+          # installs fml's crash handler, which reports it as SIGSEGV with a
+          # backtrace and exits 3 (run 48735047421); a bare crash is
+          # 0xC0000005. Either way it must be a crash inside ChildAtIndex.
+          $handled = ($red -eq 3) -and ($redOut -match 'Caught signal SIGSEGV') -and ($redOut -match 'FlutterPlatformNodeDelegate::ChildAtIndex')
+          if (($red -ne -1073741819) -and -not $handled) { throw "the unpatched test should crash in ChildAtIndex, got $red" }
           @{ with_fix = $green; without_fix = ('0x{0:x8}' -f $red) } | ConvertTo-Json | Set-Content "$env:GITHUB_WORKSPACE\out\unit-test.json"
 
       - name: Compare with the official DLL
