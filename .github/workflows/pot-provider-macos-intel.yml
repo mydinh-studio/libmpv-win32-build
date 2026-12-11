@@ -189,7 +189,9 @@ jobs:
           python3 "$GITHUB_WORKSPACE/scripts/save4k/bundle_macos_dylibs.py" build/Release/canvas.node "$PREFIX/lib"
           # Ship only the module and its libraries, as the prebuild does.
           find build -mindepth 1 -maxdepth 1 ! -name Release -exec rm -rf {} +
-          find build/Release -mindepth 1 ! -name '*.node' ! -name '*.dylib' -exec rm -rf {} +
+          # canvas-postbuild only copies DLLs on Windows; on macOS it is an empty
+          # module (built for the SDK's own minimum), which the prebuild omits.
+          find build/Release -mindepth 1 ! -name canvas.node ! -name '*.dylib' -exec rm -rf {} +
           ls -la build/Release
 
       - name: Fetch the macOS 10.15 SDK stubs
