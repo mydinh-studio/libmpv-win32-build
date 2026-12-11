@@ -113,6 +113,16 @@ jobs:
           $count = ([regex]::Matches($text, [regex]::Escape($old))).Count
           if ($count -ne 1) { throw "expected the unpatched ChildAtIndex once, found $count" }
           [IO.File]::WriteAllText($path, $text.Replace($old, $new))
+          # The upstream regression test, in the same commit.
+          $tpath = 'engine/src/flutter/shell/platform/windows/accessibility_bridge_windows_unittests.cc'
+          $ttext = [IO.File]::ReadAllText($tpath)
+          $anchor = 'TEST(AccessibilityBridgeWindows, GetParentOnRootRetunsNullptr) {'
+          if (([regex]::Matches($ttext, [regex]::Escape($anchor))).Count -ne 1) { throw 'test anchor not found once' }
+          $test = (Get-Content "$env:GITHUB_WORKSPACE\tools\scripts\save4k\flutter\child_lookup_test.cc" | Where-Object { -not $_.StartsWith('//') }) -join $nl
+          [IO.File]::WriteAllText($tpath, $ttext.Replace($anchor, "$test$nl$nl$anchor"))
+          # Kept for the regression test's red run.
+          Set-Content -Path "$env:RUNNER_TEMP\child_at_index_old.txt" -Value $old -NoNewline
+          Set-Content -Path "$env:RUNNER_TEMP\child_at_index_new.txt" -Value $new -NoNewline
           git diff --stat
           git diff
 
@@ -125,6 +135,44 @@ jobs:
           C:\f\third_party\ninja\ninja.exe -C out\ci\host_release flutter/shell/platform/windows:flutter_windows || exit /b 1
           dir out\ci\host_release\flutter_windows.dll*
           if not exist out\ci\host_release\flutter_windows.dll exit /b 1
+          if not exist %GITHUB_WORKSPACE%\out mkdir %GITHUB_WORKSPACE%\out
+          copy /y out\ci\host_release\flutter_windows.dll %GITHUB_WORKSPACE%\out\ || exit /b 1
+          copy /y out\ci\host_release\flutter_windows.dll.pdb %GITHUB_WORKSPACE%\out\ || exit /b 1
+
+      - name: Upstream regression test, green with the fix and red without
+        shell: pwsh
+        working-directory: C:\f\engine\src
+        run: |
+          # Flutter CI runs the Windows unit tests from a debug build
+          # (ci/host_debug); a separate directory leaves the shipped
+          # release build untouched.
+          cmd /c "call python3 flutter\tools\gn --target-dir save4k_tests --runtime-mode debug --no-lto --enable-unittests --no-goma --no-rbe"
+          if ($LASTEXITCODE -ne 0) { throw 'gn failed' }
+          $ninja = 'C:\f\third_party\ninja\ninja.exe'
+          $exe = 'out\save4k_tests\flutter_windows_unittests.exe'
+          $filter = '--gtest_filter=AccessibilityBridgeWindows.ChildLookupAfterSemanticsChildRemoval'
+          & $ninja -C out\save4k_tests flutter/shell/platform/windows:flutter_windows_unittests
+          if ($LASTEXITCODE -ne 0) { throw 'unit test build failed' }
+          & $exe $filter
+          $green = $LASTEXITCODE
+          Write-Output "with the fix: exit $green"
+          if ($green -ne 0) { throw 'the regression test fails with the fix' }
+          # Same test, the unpatched ChildAtIndex: it must crash.
+          $path = 'C:\f\engine\src\flutter\shell\platform\common\flutter_platform_node_delegate.cc'
+          $old = Get-Content -Raw "$env:RUNNER_TEMP\child_at_index_old.txt"
+          $new = Get-Content -Raw "$env:RUNNER_TEMP\child_at_index_new.txt"
+          $text = [IO.File]::ReadAllText($path)
+          [IO.File]::WriteAllText($path, $text.Replace($new, $old))
+          & $ninja -C out\save4k_tests flutter/shell/platform/windows:flutter_windows_unittests
+          if ($LASTEXITCODE -ne 0) { throw 'unpatched unit test build failed' }
+          # gtest catches SEH by default and only reports a failure; let it crash.
+          & $exe $filter --gtest_catch_exceptions=0
+          $red = $LASTEXITCODE
+          [IO.File]::WriteAllText($path, $text)
+          Write-Output ("without the fix: exit {0} (0x{1:x8})" -f $red, $red)
+          # 0xC0000005, access violation, as in the field.
+          if ($red -ne -1073741819) { throw "the unpatched test should crash with 0xC0000005, got $red" }
+          @{ with_fix = $green; without_fix = ('0x{0:x8}' -f $red) } | ConvertTo-Json | Set-Content "$env:GITHUB_WORKSPACE\out\unit-test.json"
 
       - name: Compare with the official DLL
         shell: pwsh
@@ -134,7 +182,6 @@ jobs:
           Expand-Archive official.zip -DestinationPath official
           $sha = (Get-FileHash official\flutter_windows.dll -Algorithm SHA256).Hash.ToLower()
           if ($sha -ne $env:OFFICIAL_DLL_SHA256) { throw "official DLL sha $sha" }
-          Copy-Item C:\f\engine\src\out\ci\host_release\flutter_windows.dll, C:\f\engine\src\out\ci\host_release\flutter_windows.dll.pdb out\
           $vs = $env:GYP_MSVS_OVERRIDE_PATH
           $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
           function Exports($dll) { & $dumpbin.FullName /nologo /exports $dll | Select-String '^\s+\d+\s+[0-9A-F]+\s+[0-9A-F]{8}\s+(\S+)' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object }
@@ -164,18 +211,26 @@ jobs:
           Copy-Item $rel C:\churn-official -Recurse
           Copy-Item $rel C:\churn-patched -Recurse
           Copy-Item "$env:GITHUB_WORKSPACE\out\flutter_windows.dll" C:\churn-patched\flutter_windows.dll -Force
+          $vcvars = "$env:GYP_MSVS_OVERRIDE_PATH\VC\Auxiliary\Build\vcvars64.bat"
+          cmd /c "call `"$vcvars`" >nul && cl /nologo /EHsc /O2 /W3 `"$env:GITHUB_WORKSPACE\tools\scripts\save4k\uia\uia_walker.cpp`" /Fe:C:\uia_walker.exe /Fo:C:\uia_walker.obj"
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path C:\uia_walker.exe)) { throw 'walker build failed' }
 
       - name: Prove it under UI Automation
         shell: pwsh
         run: |
           $proof = "$env:GITHUB_WORKSPACE\out\proof"
           $script = "$env:GITHUB_WORKSPACE\tools\scripts\save4k\uia\run_churn_proof.ps1"
-          & $script -Exe C:\churn-official\uia_churn.exe -Label official -Attempts 3 -Minutes 3 -OutDir $proof
-          & $script -Exe C:\churn-patched\uia_churn.exe -Label patched -Attempts 3 -Minutes 3 -OutDir $proof
+          & $script -Exe C:\churn-official\uia_churn.exe -Label official -Attempts 3 -Minutes 3 -OutDir $proof -Walker C:\uia_walker.exe
+          & $script -Exe C:\churn-patched\uia_churn.exe -Label patched -Attempts 3 -Minutes 3 -OutDir $proof -Walker C:\uia_walker.exe
           $official = Get-Content "$proof\official.json" | ConvertFrom-Json
           $patched = Get-Content "$proof\patched.json" | ConvertFrom-Json
           Write-Output "official crashes=$($official.crashes)/3, patched crashes=$($patched.crashes)/3"
           if ($patched.crashes -ne 0) { throw 'the patched DLL still crashes' }
+          # The walk must reach Flutter's semantics nodes, or it proves nothing.
+          foreach ($a in $patched.attempts) {
+            if ($a.result -notmatch 'walks=(\d+) elements=(\d+)') { throw "no RESULT line: $($a.result)" }
+            if ([long]$Matches[2] -lt 20 * [long]$Matches[1]) { throw "the walker saw under 20 elements per walk: $($a.result)" }
+          }
           if ($official.crashes -eq 0) { Write-Output '::warning::the official DLL did not crash here; the churn app did not reproduce #195399 on this runner' }
           foreach ($a in $official.attempts) { if ($a.crashed -and $a.fault.offset -notmatch '3e735') { Write-Output "::warning::official crash at $($a.fault.module) $($a.fault.offset), not 0x3e735" } }
 
@@ -212,11 +267,11 @@ jobs:
           $notes = @"
           flutter_windows.dll from Flutter $env:FLUTTER_TAG's engine ($env:ENGINE_COMMIT) with one change: the upstream fix for flutter/flutter#195399 (flutter/flutter#197435, $env:FIX_COMMIT), a null check in FlutterPlatformNodeDelegate::ChildAtIndex. Built like Flutter CI's host_release (--runtime-mode release --no-lto) by .github/workflows/flutter-windows-engine.yml; engine.patch is the whole source change.
 
-          Verified: same exports and imports as the official DLL. Under UI Automation, a semantics-churn app crashed $($official.crashes)/3 times with the official DLL and $($patched.crashes)/3 with this one.
+          Verified: same exports and imports as the official DLL. Upstream's regression test (AccessibilityBridgeWindows.ChildLookupAfterSemanticsChildRemoval) passes with the fix and crashes with 0xC0000005 without it. Under native UI Automation and MSAA walks, a semantics-churn app crashed $($official.crashes)/3 times with the official DLL and $($patched.crashes)/3 with this one.
 
           ``````
           $(Get-Content out\SHA256SUMS -Raw)
           ``````
           "@
           $notes | Set-Content notes.md
-          gh release create $env:TAG out\flutter_windows.dll out\flutter_windows.dll.pdb.zip out\SHA256SUMS out\engine.patch out\proof\official.json out\proof\patched.json --title $env:TAG --notes-file notes.md --target $env:GITHUB_SHA
+          gh release create $env:TAG out\flutter_windows.dll out\flutter_windows.dll.pdb.zip out\SHA256SUMS out\engine.patch out\unit-test.json out\proof\official.json out\proof\patched.json --title $env:TAG --notes-file notes.md --target $env:GITHUB_SHA

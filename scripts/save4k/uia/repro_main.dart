@@ -1,8 +1,9 @@
-// Semantics churn for flutter/flutter#195399: a list whose children are
-// added and removed every few milliseconds, so an accessibility client that
-// read a child count can ask for an index that a newer tree no longer has.
-// That lookup returns null and the unpatched Windows embedder dereferences it
-// in FlutterPlatformNodeDelegate::ChildAtIndex.
+// Semantics churn for flutter/flutter#195399: children of labelled and of
+// unlabelled (ignored) container nodes are added, removed and relabelled
+// every few milliseconds, so an accessibility client walking the tree asks
+// for children that a newer tree no longer has. The unpatched Windows
+// embedder dereferences the null lookup in
+// FlutterPlatformNodeDelegate::ChildAtIndex.
 import 'dart:async';
 import 'dart:math';
 
@@ -19,7 +20,7 @@ class ChurnPage extends StatefulWidget {
 
 class _ChurnPageState extends State<ChurnPage> {
   final _random = Random(195399);
-  var _count = 20;
+  var _groups = 6;
   var _tick = 0;
   late final Timer _timer;
 
@@ -29,8 +30,7 @@ class _ChurnPageState extends State<ChurnPage> {
     _timer = Timer.periodic(const Duration(milliseconds: 4), (_) {
       setState(() {
         _tick++;
-        // Shrinks and grows by a lot at once so stale indices are common.
-        _count = _random.nextInt(40);
+        _groups = 1 + _random.nextInt(10);
       });
     });
   }
@@ -41,18 +41,35 @@ class _ChurnPageState extends State<ChurnPage> {
     super.dispose();
   }
 
+  Widget _row(int group, int i) {
+    // Every third row loses its label for a tick: an empty static-text node
+    // is ignored, so the parent's unignored children shift.
+    final label = (i + _tick) % 3 == 0 ? '' : 'row $group.$i at $_tick';
+    return Semantics(
+      key: ValueKey('r$group.$i'),
+      container: true,
+      label: label,
+      child: SizedBox(height: 6, width: 20.0 + i),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: Text('UIA churn $_tick')),
-      body: Column(
+      body: ListView(
         children: [
-          for (var i = 0; i < _count; i++)
+          for (var g = 0; g < _groups; g++)
             Semantics(
-              key: ValueKey(i),
-              label: 'row $i of $_count at $_tick',
-              button: true,
-              child: Text('row $i'),
+              key: ValueKey('g$g'),
+              container: true,
+              // Odd groups are unlabelled containers (ignored nodes).
+              label: g.isEven ? 'group $g' : '',
+              child: Column(
+                children: [
+                  for (var i = 0; i < _random.nextInt(12); i++) _row(g, i),
+                ],
+              ),
             ),
         ],
       ),

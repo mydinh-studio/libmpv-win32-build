@@ -1,8 +1,9 @@
 <#
 run_churn_proof.ps1 -Exe <app.exe> -Label <name> -Attempts 3 -Minutes 3 -OutDir <dir>
 
-Starts the app, waits for its window, runs uia_stress.ps1 against it, and
-records whether it crashed. After a crash, the Application Error event (id
+Starts the app, waits for its window, walks it with uia_walker.exe (native
+UI Automation and MSAA; the managed System.Windows.Automation client never
+reaches Flutter's semantics tree), and records whether it crashed. After a crash, the Application Error event (id
 1000) names the faulting module and offset. Writes <OutDir>\<Label>.json.
 #>
 param(
@@ -10,11 +11,11 @@ param(
   [Parameter(Mandatory = $true)][string]$Label,
   [int]$Attempts = 3,
   [double]$Minutes = 3,
-  [Parameter(Mandatory = $true)][string]$OutDir
+  [Parameter(Mandatory = $true)][string]$OutDir,
+  [Parameter(Mandatory = $true)][string]$Walker
 )
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-$stress = Join-Path $PSScriptRoot 'uia_stress.ps1'
 $results = @()
 for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
   $since = Get-Date
@@ -26,7 +27,8 @@ for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
   if ($proc.MainWindowHandle -eq [IntPtr]::Zero) { throw "$Label attempt ${attempt}: no window after 60 s" }
   Start-Sleep -Seconds 2
   $log = Join-Path $OutDir "$Label-$attempt.log"
-  & powershell -NoProfile -ExecutionPolicy Bypass -File $stress -ProcessId $proc.Id -Minutes $Minutes -Log $log | Out-Host
+  & $Walker $proc.Id ([int]($Minutes * 60)) $log | Out-Host
+  if ($LASTEXITCODE -ne 0) { throw "$Label attempt ${attempt}: walker setup failed: $(Get-Content $log -Raw)" }
   $proc.Refresh()
   $crashed = $proc.HasExited
   if (-not $crashed) { Stop-Process -Id $proc.Id -Force; Start-Sleep -Seconds 1 }
