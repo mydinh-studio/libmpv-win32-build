@@ -1,0 +1,254 @@
+name: YouTube token helper (macOS x86_64, macOS 10.15+)
+
+# Save4k's YouTube token helper (Brainicism bgutil 2.0.0) runs node-canvas
+# under Deno. The npm prebuild of canvas 3.2.3 for darwin-x64 needs macOS 11
+# and bundles Homebrew libraries built for macOS 14/15; libglib and libX11
+# import __darwin_check_fd_set_overflow, which macOS 10.15 lacks, so on
+# 10.15 canvas never loads and jsdom runs without it. This builds canvas and
+# its libraries from source for macOS 10.15 (no X11, no librsvg/giflib, as
+# on Windows), packages provider revision 2.0.0-ssvid.2 with Save4k's own
+# packaging script, and proves it: every Mach-O starts on 10.15, canvas
+# draws text and writes PNG/JPEG under the app's Deno, a real token is
+# generated, and the plugin bytes equal the published ones.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Publish the verified provider as this release (empty = build and verify only)
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  MACOSX_DEPLOYMENT_TARGET: '10.15'
+  SDK_URL: https://github.com/phracker/MacOSX-SDKs/releases/download/10.15/MacOSX10.15.sdk.tar.xz
+  SDK_SHA256: 2408d07df7f324d3beea818585a6d990ba99587c218a3969f924dfcc4de93b62
+  UPSTREAM_URL: https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git
+  UPSTREAM_TAG: '2.0.0'
+  UPSTREAM_COMMIT: 37169ee2656e08c5c2e5dc9df4c598c0cb4c88a8
+  DENO_URL: https://github.com/denoland/deno/releases/download/v2.7.14/deno-x86_64-apple-darwin.zip
+  DENO_SHA256: c89149513bf8e82ab5b351dac544f8c0cada90753bd2f576f46325fb67997ae1
+  PLUGIN_SHA256: 6cbfb8be1b3bf2946e4c9927b40b7bea6b74c2bc75039505233612ec4d58a948
+
+jobs:
+  build:
+    name: Build and verify
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Build tools
+        run: |
+          brew install nasm gperf
+          pipx install meson
+          pipx inject meson packaging
+          pipx install ninja
+          meson -v
+          ninja --version
+          node -p process.arch
+
+      - name: Fetch sources
+        run: |
+          mkdir -p src
+          cd src
+          while read -r sha name url; do
+            curl -sSL --retry 3 -o "$name" "$url"
+            echo "$sha  $name" | shasum -a 256 -c -
+          done <<'EOF'
+          354552544b8f99012e5062f7d570ec77f14b412a3ff5c7d8d0dae62c0d217c30 expat-2.7.1.tar.xz https://github.com/libexpat/libexpat/releases/download/R_2_7_1/expat-2.7.1.tar.xz
+          71158e53cfdf2877bc99bcab33641d78df3f48e6e0daad030afe9cb8c031aa46 libpng-1.6.50.tar.gz https://github.com/pnggroup/libpng/archive/refs/tags/v1.6.50.tar.gz
+          0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289 freetype-2.13.3.tar.xz https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz
+          63a0658d0e06e0fa886106452b58ef04f21f58202ea02a94c39de0d3335d7c0e fontconfig-2.15.0.tar.xz https://www.freedesktop.org/software/fontconfig/release/fontconfig-2.15.0.tar.xz
+          d09c44ebc3bd5bee7021c79f922fe8fb2fb57f7320f55e97ff9914d2346a591c pixman-0.46.4.tar.gz https://cairographics.org/releases/pixman-0.46.4.tar.gz
+          8a9ea10943c36fc117e253f80c91e477b673525ae45762942858aef57631bb90 glib-2.84.4.tar.xz https://download.gnome.org/sources/glib/2.84/glib-2.84.4.tar.xz
+          1b1cde5b235d40479e91be2f0e88a309e3214c8ab470ec8a2744d82a5a9ea05c fribidi-1.0.16.tar.xz https://github.com/fribidi/fribidi/releases/download/v1.0.16/fribidi-1.0.16.tar.xz
+          093714c8548a285094685f0bdc999e202d666b59eeb3df2ff921ab68b8336a49 harfbuzz-11.2.1.tar.xz https://github.com/harfbuzz/harfbuzz/releases/download/11.2.1/harfbuzz-11.2.1.tar.xz
+          445ed8208a6e4823de1226a74ca319d3600e83f6369f99b14265006599c32ccb cairo-1.18.4.tar.xz https://cairographics.org/releases/cairo-1.18.4.tar.xz
+          17065e2fcc5f5a5bdbffc884c956bfc7c451a96e8c4fb2f8ad837c6413cb5a01 pango-1.56.4.tar.xz https://download.gnome.org/sources/pango/1.56/pango-1.56.4.tar.xz
+          aadc97ea91f6ef078b0ae3a62bba69e008d9a7db19b34e4ac973b19b71b4217c libjpeg-turbo-3.1.1.tar.gz https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.1.1/libjpeg-turbo-3.1.1.tar.gz
+          EOF
+          for a in *.tar.*; do tar -xf "$a"; done
+          ls
+
+      - name: Build the libraries
+        # Homebrew lives in /usr/local on Intel runners, which clang, ld and
+        # pkg-config search by default; hide its headers and libraries so
+        # nothing links a Homebrew build (same as ffmpeg-macos-intel.yml).
+        run: |
+          sudo mv /usr/local/include /usr/local/include.save4k-hidden
+          sudo mv /usr/local/lib /usr/local/lib.save4k-hidden
+          trap 'sudo mv /usr/local/include.save4k-hidden /usr/local/include; sudo mv /usr/local/lib.save4k-hidden /usr/local/lib' EXIT
+          set -euo pipefail
+          meson -v; ninja --version; cmake --version | head -1; nasm -v; gperf --version | head -1
+          export PREFIX="$GITHUB_WORKSPACE/prefix"
+          export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:$PREFIX/share/pkgconfig"
+          export CMAKE_PREFIX_PATH="$PREFIX"
+          export LDFLAGS="-Wl,-headerpad_max_install_names"
+          cd src
+          cmake_build() {
+            cmake -S "$1" -B "$1/_build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
+              -DCMAKE_INSTALL_NAME_DIR="$PREFIX/lib" -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" "${@:2}"
+            cmake --build "$1/_build"
+            cmake --install "$1/_build"
+          }
+          meson_build() {
+            meson setup "$1/_build" "$1" --prefix="$PREFIX" --libdir=lib \
+              --buildtype=release -Ddefault_library=shared "${@:2}"
+            meson compile -C "$1/_build"
+            meson install -C "$1/_build"
+          }
+          cmake_build expat-2.7.1 -DEXPAT_BUILD_TOOLS=OFF -DEXPAT_BUILD_EXAMPLES=OFF \
+            -DEXPAT_BUILD_TESTS=OFF -DEXPAT_BUILD_DOCS=OFF
+          cmake_build libpng-1.6.50 -DPNG_SHARED=ON -DPNG_STATIC=OFF -DPNG_FRAMEWORK=OFF \
+            -DPNG_TESTS=OFF -DPNG_TOOLS=OFF
+          cmake_build libjpeg-turbo-3.1.1 -DENABLE_STATIC=OFF -DWITH_TURBOJPEG=OFF
+          meson_build freetype-2.13.3 --wrap-mode=nofallback -Dharfbuzz=disabled \
+            -Dbrotli=disabled -Dbzip2=disabled -Dpng=enabled -Dzlib=system -Dtests=disabled
+          meson_build pixman-0.46.4 --wrap-mode=nofallback -Dtests=disabled \
+            -Ddemos=disabled -Dgtk=disabled -Dlibpng=disabled -Dopenmp=disabled
+          meson_build fontconfig-2.15.0 --wrap-mode=nofallback -Ddoc=disabled \
+            -Dtests=disabled -Dtools=disabled -Dcache-build=disabled -Dnls=disabled
+          # glib takes pcre2, libffi and a stub libintl from its own wraps.
+          meson_build glib-2.84.4 -Dtests=false -Dintrospection=disabled -Dnls=disabled \
+            -Ddocumentation=false -Dman-pages=disabled -Dsysprof=disabled \
+            -Dlibelf=disabled -Dxattr=false -Ddtrace=disabled -Dsystemtap=disabled
+          meson_build fribidi-1.0.16 --wrap-mode=nofallback -Ddocs=false -Dbin=false -Dtests=false
+          meson_build harfbuzz-11.2.1 --wrap-mode=nofallback -Dglib=enabled -Dgobject=disabled \
+            -Dcairo=disabled -Dchafa=disabled -Dicu=disabled -Dgraphite2=disabled \
+            -Dfreetype=enabled -Dcoretext=enabled -Dtests=disabled -Dintrospection=disabled \
+            -Ddocs=disabled -Dutilities=disabled -Dbenchmark=disabled
+          meson_build cairo-1.18.4 --wrap-mode=nofallback -Dxlib=disabled -Dxcb=disabled \
+            -Dxlib-xcb=disabled -Dquartz=enabled -Dfreetype=enabled -Dfontconfig=enabled \
+            -Dpng=enabled -Dglib=disabled -Dzlib=enabled -Dtests=disabled -Dlzo=disabled \
+            -Dspectre=disabled -Dsymbol-lookup=disabled -Dgtk2-utils=disabled -Dgtk_doc=false
+          meson_build pango-1.56.4 --wrap-mode=nofallback -Dintrospection=disabled \
+            -Dbuild-testsuite=false -Dbuild-examples=false -Dfontconfig=enabled \
+            -Dfreetype=enabled -Dcairo=enabled -Dlibthai=disabled -Dxft=disabled \
+            -Ddocumentation=false -Dman-pages=false -Dsysprof=disabled
+          ls "$PREFIX/lib"
+
+      - name: Upload the library build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pot-canvas-macos-x86_64-build-logs
+          path: src/*/_build/meson-logs
+          if-no-files-found: ignore
+
+      - name: Build canvas against them
+        run: |
+          sudo mv /usr/local/include /usr/local/include.save4k-hidden
+          sudo mv /usr/local/lib /usr/local/lib.save4k-hidden
+          trap 'sudo mv /usr/local/include.save4k-hidden /usr/local/include; sudo mv /usr/local/lib.save4k-hidden /usr/local/lib' EXIT
+          set -euo pipefail
+          export PREFIX="$GITHUB_WORKSPACE/prefix"
+          export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:$PREFIX/share/pkgconfig"
+          git -c core.autocrlf=false clone --depth 1 --branch "$UPSTREAM_TAG" "$UPSTREAM_URL" upstream
+          test "$(git -C upstream rev-parse HEAD)" = "$UPSTREAM_COMMIT"
+          cd upstream/server
+          # canvas is the only production package with an install script.
+          npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+          cd node_modules/canvas
+          test "$(node -p "require('./package.json').version")" = 3.2.3
+          python3 - <<'EOF'
+          p = 'binding.gyp'
+          s = open(p).read()
+          for name, value in (('jpeg', 'true'), ('gif', 'false'), ('rsvg', 'false')):
+              old = f"'with_{name}%': '<!(node ./util/has_lib.js {name})'"
+              assert s.count(old) == 1, old
+              s = s.replace(old, f"'with_{name}%': '{value}'")
+          old = "'GCC_ENABLE_CPP_EXCEPTIONS': 'YES'"
+          assert s.count(old) == 1
+          s = s.replace(old, old + ",\n            'MACOSX_DEPLOYMENT_TARGET': '10.15'")
+          open(p, 'w').write(s)
+          EOF
+          NODE_GYP="$(dirname "$(dirname "$(command -v npm)")")/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js"
+          test -f "$NODE_GYP"
+          node "$NODE_GYP" rebuild --release
+          python3 "$GITHUB_WORKSPACE/scripts/save4k/bundle_macos_dylibs.py" build/Release/canvas.node "$PREFIX/lib"
+          # Ship only the module and its libraries, as the prebuild does.
+          find build -mindepth 1 -maxdepth 1 ! -name Release -exec rm -rf {} +
+          find build/Release -mindepth 1 ! -name '*.node' ! -name '*.dylib' -exec rm -rf {} +
+          ls -la build/Release
+
+      - name: Fetch the macOS 10.15 SDK stubs
+        run: |
+          curl -sSL -o sdk.tar.xz "$SDK_URL"
+          echo "$SDK_SHA256  sdk.tar.xz" | shasum -a 256 -c -
+          mkdir sdk
+          tar -xf sdk.tar.xz -C sdk --include='*.tbd'
+
+      - name: Verify canvas starts on macOS 10.15 and draws
+        run: |
+          set -euo pipefail
+          python3 scripts/save4k/verify_macho_min_os.py sdk/MacOSX10.15.sdk 10.15 upstream/server/node_modules/canvas/build/Release
+          # Nothing may still point into the build prefix.
+          mv prefix prefix.moved
+          node scripts/save4k/canvas_probe.cjs upstream/server
+
+      - name: Fetch the app's Deno
+        run: |
+          curl -sSL -o deno.zip "$DENO_URL"
+          echo "$DENO_SHA256  deno.zip" | shasum -a 256 -c -
+          mkdir deno && unzip -q deno.zip -d deno
+          deno/deno --version
+
+      - name: Package and verify with Save4k's scripts
+        run: |
+          set -euo pipefail
+          cd scripts/save4k/pot
+          python3 build_brainicism_pot_components.py --platform macos-x64 \
+            --deno "$GITHUB_WORKSPACE/deno/deno" \
+            --source-checkout "$GITHUB_WORKSPACE/upstream" \
+            --output-dir "$GITHUB_WORKSPACE/dist"
+          python3 verify_pot_artifacts.py "$GITHUB_WORKSPACE/dist" --platform macos-x64 \
+            --deno "$GITHUB_WORKSPACE/deno/deno" --generate-token \
+            --output "$GITHUB_WORKSPACE/dist/runtime-verification.json"
+          cat "$GITHUB_WORKSPACE/dist/runtime-verification.json"
+          cd "$GITHUB_WORKSPACE/dist"
+          echo "$PLUGIN_SHA256  brainicism-pot-plugin-2.0.0-ssvid.1.zip" | shasum -a 256 -c -
+          shasum -a 256 *.zip | tee SHA256SUMS
+
+      - name: Collect the sources
+        # LGPL/MPL libraries ship inside the provider: keep every source
+        # archive the build used, plus meson's subproject downloads.
+        run: |
+          tar -cf dist/sources.tar src/*.tar.* $(ls -d src/*/subprojects/packagecache 2>/dev/null) \
+            scripts/save4k/bundle_macos_dylibs.py .github/workflows/pot-provider-macos-intel.yml
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pot-provider-macos-x86_64
+          path: dist
+
+      - name: Release
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          {
+            echo "Save4k YouTube token helper (Brainicism bgutil $UPSTREAM_TAG, $UPSTREAM_COMMIT) for Intel Macs, macOS 10.15 and later: provider revision 2.0.0-ssvid.2."
+            echo
+            echo "node-canvas 3.2.3 and cairo 1.18.4, pango 1.56.4, glib 2.84.4, harfbuzz 11.2.1, freetype 2.13.3, fontconfig 2.15.0, pixman 0.46.4, fribidi 1.0.16, libpng 1.6.50, libjpeg-turbo 3.1.1, expat 2.7.1 built from source for macOS 10.15 (x86_64) by .github/workflows/pot-provider-macos-intel.yml; sources.tar holds every source archive."
+            echo "Verified: every Mach-O starts on macOS 10.15 (scripts/save4k/verify_macho_min_os.py), canvas draws text and writes PNG/JPEG under Deno 2.7.14, a token was generated, and the plugin bytes equal the published 2.0.0-ssvid.1 plugin."
+            echo
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } > notes.md
+          gh release create "$TAG" dist/brainicism-pot-provider-macos-x64-2.0.0-ssvid.2.zip \
+            dist/brainicism-pot-macos-x64-2.0.0-ssvid.2.json dist/runtime-verification.json \
+            dist/SHA256SUMS dist/sources.tar \
+            --title "$TAG" --notes-file notes.md --target "$GITHUB_SHA"
