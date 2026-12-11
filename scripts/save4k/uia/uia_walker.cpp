@@ -25,6 +25,7 @@
 
 static long long g_elements = 0;
 static long long g_vanished = 0;
+static long long g_msaa = 0;
 
 struct FindWindowData {
   DWORD pid;
@@ -38,6 +39,19 @@ static BOOL CALLBACK FindMainWindow(HWND hwnd, LPARAM param) {
   if (pid == data->pid && IsWindowVisible(hwnd) &&
       GetWindow(hwnd, GW_OWNER) == nullptr) {
     data->hwnd = hwnd;
+    return FALSE;
+  }
+  return TRUE;
+}
+
+// MSAA has to start at Flutter's own child window: on the top-level window
+// the standard MSAA proxy answers get_accChild(1) with E_INVALIDARG for a
+// child HWND and never reaches Flutter's IAccessible.
+static BOOL CALLBACK FindFlutterView(HWND hwnd, LPARAM param) {
+  wchar_t name[64] = {};
+  GetClassNameW(hwnd, name, 64);
+  if (wcscmp(name, L"FLUTTERVIEW") == 0) {
+    *reinterpret_cast<HWND*>(param) = hwnd;
     return FALSE;
   }
   return TRUE;
@@ -88,6 +102,7 @@ static void WalkMsaa(IAccessible* acc, int depth) {
       continue;
     }
     ++g_elements;
+    ++g_msaa;
     IAccessible* child = nullptr;
     if (SUCCEEDED(disp->QueryInterface(IID_IAccessible,
                                        reinterpret_cast<void**>(&child)))) {
@@ -127,6 +142,14 @@ int wmain(int argc, wchar_t** argv) {
     return 2;
   }
 
+  HWND flutter_view = nullptr;
+  EnumChildWindows(data.hwnd, FindFlutterView,
+                   reinterpret_cast<LPARAM>(&flutter_view));
+  if (!flutter_view) {
+    fprintf(log, "SETUP no FLUTTERVIEW child window\n");
+    return 2;
+  }
+
   CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   IUIAutomation* uia = nullptr;
   if (FAILED(CoCreateInstance(__uuidof(CUIAutomation), nullptr,
@@ -158,7 +181,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     IAccessible* acc = nullptr;
     if (SUCCEEDED(AccessibleObjectFromWindow(
-            data.hwnd, static_cast<DWORD>(OBJID_CLIENT), IID_IAccessible,
+            flutter_view, static_cast<DWORD>(OBJID_CLIENT), IID_IAccessible,
             reinterpret_cast<void**>(&acc))) &&
         acc) {
       WalkMsaa(acc, 0);
@@ -180,11 +203,11 @@ int wmain(int argc, wchar_t** argv) {
                              .count();
   fprintf(log,
           "RESULT walks=%lld elements=%lld vanished=%lld exited=%d "
-          "seconds=%.0f\n",
-          walks, g_elements, g_vanished, exited ? 1 : 0, elapsed);
+          "seconds=%.0f msaa=%lld\n",
+          walks, g_elements, g_vanished, exited ? 1 : 0, elapsed, g_msaa);
   printf("RESULT walks=%lld elements=%lld vanished=%lld exited=%d "
-         "seconds=%.0f\n",
-         walks, g_elements, g_vanished, exited ? 1 : 0, elapsed);
+         "seconds=%.0f msaa=%lld\n",
+         walks, g_elements, g_vanished, exited ? 1 : 0, elapsed, g_msaa);
   fclose(log);
   walker->Release();
   uia->Release();

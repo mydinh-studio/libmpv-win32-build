@@ -230,6 +230,7 @@ jobs:
           foreach ($a in $patched.attempts) {
             if ($a.result -notmatch 'walks=(\d+) elements=(\d+)') { throw "no RESULT line: $($a.result)" }
             if ([long]$Matches[2] -lt 20 * [long]$Matches[1]) { throw "the walker saw under 20 elements per walk: $($a.result)" }
+            if ($a.result -notmatch 'msaa=(\d+)' -or [long]$Matches[1] -lt 1000) { throw "MSAA never reached Flutter's nodes: $($a.result)" }
           }
           if ($official.crashes -eq 0) { Write-Output '::warning::the official DLL did not crash here; the churn app did not reproduce #195399 on this runner' }
           foreach ($a in $official.attempts) { if ($a.crashed -and $a.fault.offset -notmatch '3e735') { Write-Output "::warning::official crash at $($a.fault.module) $($a.fault.offset), not 0x3e735" } }
